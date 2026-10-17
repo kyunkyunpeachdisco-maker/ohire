@@ -2397,7 +2397,7 @@ function parseEditResponse(text) {
 }
 
 function esc(s) {
-  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 
 // 大きくなり得るデータのlocalStorage書き込み（容量超過で黙って失敗させない）
