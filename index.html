@@ -1005,8 +1005,6 @@
 <!-- Toast -->
 <div id="toast"></div>
 
-<script src="secret-config.js"></script>
-<script src="secret-receive.js"></script>
 <script src="keygate.js"></script>
 <script>
 // ==================== localStorageキー移行（note_* → ohire-*、一度きり） ====================
@@ -1085,14 +1083,23 @@ const PROVIDERS = {
 };
 
 // ==================== State ====================
-const apiKeys = {
-  anthropic: localStorage.getItem('ohire-apikey_anthropic') || '',
-  openai:    localStorage.getItem('ohire-apikey_openai') || '',
-  groq:      localStorage.getItem('ohire-apikey_groq') || '',
-  gemini:    localStorage.getItem('ohire-apikey_gemini') || '',
-};
-let githubPAT = localStorage.getItem('ohire-github_pat') || '';
-let dataRepo  = localStorage.getItem('ohire-data_repo')  || ''; // 同期先リポジトリ「owner/repo」
+// トークン・キーはキー・ターミナル（keygate.js）の値を優先し、無いときだけこの端末のアプリに前から保存してある値を使う。
+// 読むたびに決め直すので、ターミナルで入れ直せばそのまま新しい値で動く
+const apiKeys = {};
+['anthropic', 'openai', 'groq', 'gemini'].forEach(p => Object.defineProperty(apiKeys, p, {
+  enumerable: true,
+  get: () => (window.keygate && keygate.getApiKey(p)) || localStorage.getItem('ohire-apikey_' + p) || '',
+}));
+// 同期先のリポジトリ「owner/repo」とトークンは組で決める（ターミナルにこのアプリのリポジトリとトークンがあれば両方ターミナル、無ければ両方アプリの保存）
+function repoCreds() {
+  if (window.keygate) {
+    const repo = keygate.findRepo('ohire'), pat = repo && keygate.getToken(repo, 'owner-rw');
+    if (pat) return { repo, pat, from: 'terminal' };
+  }
+  return { repo: localStorage.getItem('ohire-data_repo') || '', pat: localStorage.getItem('ohire-github_pat') || '', from: 'app' };
+}
+Object.defineProperty(window, 'githubPAT', { get: () => repoCreds().pat });
+Object.defineProperty(window, 'dataRepo', { get: () => repoCreds().repo });
 let repoDirty = false; // 最後の☁️保存以降にローカル変更があるか
 let selStart = 0, selEnd = 0;
 let proposedText = '';
@@ -1173,16 +1180,21 @@ document.addEventListener('DOMContentLoaded', () => {
   setIndicator('保存済み');
   restorePaneRatio();
   updateRepoBtn();
-  // #receive：同期設定を開いて、ほかの端末から送ってもらうのを待つ（AI が開く画面で使う。開いたままの画面で、もう一度開いたときも）
+  // #receive：ほかの端末から送ってもらう受け取りは、キー・ターミナルが受け持つ（AI が開く画面で使う。開いたままの画面で、もう一度開いたときも）
   const recvByHash = () => {
     if (location.hash !== '#receive') return;
+    if (window.keygate) { location.replace(keygate.receiveUrl({ back: location.origin + location.pathname })); return; }
     history.replaceState(null, '', location.pathname + location.search);
     document.querySelectorAll('.modal-overlay').forEach(o => o.remove());
     showRepoModal();
-    startRecv();
   };
   recvByHash();
   window.addEventListener('hashchange', recvByHash);
+  // 別のタブのキー・ターミナルで登録・入れ直しをしたら、印と開いている画面の状況を新しくする
+  window.addEventListener('storage', e => {
+    if (e.key && !e.key.startsWith('key-terminal-')) return;
+    updateRepoBtn(); updateApiKeyBtn(); refreshKgStatus();
+  });
 
   // 長期間未使用時にブラウザがローカルデータを消すのを防ぐよう要求（対応ブラウザのみ・拒否されても害なし）
   navigator.storage?.persist?.().catch(() => {});
@@ -3154,112 +3166,54 @@ function showRepoModal() {
   overlay.innerHTML = `
     <div class="modal tutorial-modal">
       <h2>☁️ GitHub同期設定</h2>
-      <p>下書きを自分のGitHubリポジトリ（非公開でOK・無料）に保存します。端末をまたいで同期でき、ブラウザのデータ消去にも備えられます。GitHubアカウントがあれば3分で終わります。</p>
-      <div class="tutorial-step"><b>1. 保存先リポジトリを作る（初回のみ）</b>
-        <ul>
-          <li><a href="https://github.com/new?name=ohire-data&amp;visibility=private" target="_blank" rel="noopener">GitHubでリポジトリを作成</a>（名前<b>ohire-data</b>・非公開は入力済み。「Create repository」を押すだけ）</li>
-          <li>既存のリポジトリを使う場合はこの手順は不要</li>
-        </ul>
-      </div>
-      <div class="tutorial-step"><b>2. アクセス用トークンを作る</b>
-        <ul>
-          <li><a href="https://github.com/settings/personal-access-tokens/new?name=ohire" target="_blank" rel="noopener">Fine-grained tokenを発行</a>（Token nameは例: <b>ohire</b>。リンクから開けば入力済み）</li>
-          <li>Expiration：<b>90 days</b> または Custom で1年後（切れたら再発行してここに貼り直すだけ）</li>
-          <li>Repository access：「Only select repositories」で1のリポジトリ（または既存の保存先）だけを選ぶ</li>
-          <li>Permissions：<b>Contents = Read and write</b> のみ</li>
-          <li>作成後に表示される <b>github_pat_…</b> をコピー（<b>この画面を閉じると二度と表示されません</b>）</li>
-        </ul>
-      </div>
-      <div class="tutorial-step"><b>3. 下に入力して保存</b>
-        <ul>
-          <li>保存したら ☰メニューの「<b>↑ リポジトリに保存</b>」で初回同期</li>
-          <li>他の端末でも使うなら、同じ2つをその端末で入力（📋でコピーできます）</li>
-        </ul>
-      </div>
-      <p class="tutorial-note">トークンを<a id="repo-kg-link" target="_blank" rel="noopener">キー・ターミナル</a>に登録しておくと、ここに入った状態で開きます（期限もそこで見張れます）。</p>
-      <p class="tutorial-note" id="repo-kg-note" hidden></p>
-      <div class="modal-input-row">
-        <input type="text" id="modal-repo" placeholder="例: yourname/ohire-data（URL貼り付けも可）" autocomplete="off" />
-        <button class="modal-copy-btn" onclick="copyModalField('modal-repo', 'リポジトリ')" title="コピー">📋</button>
-      </div>
-      <div class="modal-input-row">
-        <input type="password" id="modal-pat" placeholder="GitHub Personal Access Token" autocomplete="off" />
-        <button class="modal-copy-btn" onclick="copyModalField('modal-pat', 'PAT')" title="コピー">📋</button>
-      </div>
+      <p>下書きを自分のGitHubリポジトリ（非公開でOK・無料）に保存します。端末をまたいで同期でき、ブラウザのデータ消去にも備えられます。</p>
+      <p>保存先のリポジトリと、書き込むためのトークンは、キー・ターミナルで設定します。キー・ターミナルは、トークンやAPIキーを1か所に登録しておくページで、リポジトリとトークンの作り方を案内し、トークンの期限も見張ります。登録したトークンは、ほかの端末にも渡せます。</p>
+      <p class="tutorial-note" id="repo-kg-status"></p>
+      <a class="modal-btn" id="repo-kg-open" target="_blank" rel="noopener" style="display:block;text-align:center;text-decoration:none;box-sizing:border-box">キー・ターミナルで設定する</a>
+      <p class="tutorial-note">設定できたら、☰メニューの［<b>↑ リポジトリに保存</b>］を押します。</p>
       <p class="tutorial-note">おまけ：<a href="https://claude.ai/code" target="_blank" rel="noopener">claude.ai/code</a> でこのリポジトリを開くと、Claude Codeに下書き（drafts/…/article.md）を読ませてリライトを頼めます。編集されたら「↓ リポジトリから読み込み」で変更案がレビューとして表示されます。</p>
       <p class="tutorial-note">※初回保存時、Claude Codeがデータ構造を把握できるよう、案内ファイル（CLAUDE.md）をリポジトリに自動作成します（既にある場合は何もしません）。</p>
-      <button class="modal-btn" id="repo-modal-save">保存</button>
-      <p class="tutorial-note">この画面でトークンやキーを貼れないとき（AI が開いている画面など）は、スマホなどから送ってもらえます。</p>
-      <button class="modal-btn" id="repo-modal-recv">📲 ほかの端末から送ってもらう</button>
-      <div id="recv-box" hidden><p class="tutorial-note">次のページを、スマホなどで開いて送ってください。15分のあいだ、1回だけ使えます。</p>
-      <p class="tutorial-note" style="word-break:break-all"><a id="recv-link" target="_blank" rel="noopener noreferrer"></a></p></div>
-      <p class="tutorial-note" id="recv-msg"></p>
     </div>
   `;
   overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
   document.body.appendChild(overlay);
-  document.getElementById('modal-repo').value = dataRepo;
-  document.getElementById('modal-pat').value = githubPAT;
-  // まだ設定していなければ、キー・ターミナルに登録してあるリポジトリとトークンを入れておく（保存は［保存］で。黙って置き換えない）
-  if (window.keygate) {
-    document.getElementById('repo-kg-link').href = keygate.setupUrl({ app: 'ohire', role: 'owner-rw', back: location.origin + location.pathname });
-    const repo = !githubPAT && (dataRepo || keygate.findRepo('ohire')), pat = repo && keygate.getToken(repo, 'owner-rw');
-    if (pat) {
-      document.getElementById('modal-repo').value = repo;
-      document.getElementById('modal-pat').value = pat;
-      const note = document.getElementById('repo-kg-note');
-      note.textContent = `キー・ターミナルに登録してあるリポジトリ（${repo}）とトークンを入れました。［保存］で設定します。`;
-      note.hidden = false;
+  refreshKgStatus();
+}
+
+// 期限の見せ方（expires は 'YYYY-MM-DD'・'none'（期限なし）・''（不明））
+function kgExpiresText(exp) {
+  if (exp === 'none') return '期限なし';
+  if (!exp) return '期限不明';
+  const t = new Date(), today = Date.UTC(t.getFullYear(), t.getMonth(), t.getDate());
+  const [y, m, d] = exp.split('-').map(Number), days = Math.round((Date.UTC(y, m - 1, d) - today) / 86400000);
+  return `期限 ${exp}・` + (days < 0 ? `${-days} 日前に切れています` : days === 0 ? '今日まで' : `あと ${days} 日`);
+}
+
+// 開いている設定画面の「状況」とターミナルへのボタンを今の登録に合わせる（値は画面に出さない）
+function refreshKgStatus() {
+  const back = location.origin + location.pathname;
+  const fallback = 'この端末のアプリに前から保存してある値で動いています。キー・ターミナルで取り込むと、期限も見張れます。';
+  const noKg = 'キー・ターミナルに登録した値を読み込めませんでした。';
+  const repoSt = document.getElementById('repo-kg-status');
+  if (repoSt) {
+    const open = document.getElementById('repo-kg-open');
+    open.href = window.keygate ? keygate.setupUrl({ app: 'ohire', role: 'owner-rw', back }) : 'https://kyunkyunpeachdisco-maker.github.io/key-terminal/';
+    const c = repoCreds(), saved = c.repo && c.pat;
+    if (c.from === 'terminal') {
+      const info = keygate.getTokenInfo(c.repo, 'owner-rw');
+      repoSt.textContent = `キー・ターミナルで登録済み：${c.repo}（${kgExpiresText(info ? info.expires : '')}）`;
+    } else {
+      repoSt.textContent = (window.keygate ? '' : noKg) + (saved ? `${fallback}（${c.repo}）` : (window.keygate ? '未登録' : ''));
     }
   }
-  document.getElementById('repo-modal-save').addEventListener('click', saveRepoSettings);
-  document.getElementById('repo-modal-recv').addEventListener('click', startRecv);
-}
-
-// ほかの端末からトークン・キーを送ってもらう（送る側は secret.html。部品は secret-receive.js、正本は game-relay の client/secret/）
-// 受け取ったら、手で入れて保存したときと同じ所に保存する。値は画面の文に出さない
-let recvStop = null;
-function startRecv() {
-  if (recvStop) recvStop();
-  const $ = id => document.getElementById(id);
-  const say = t => { if ($('recv-msg')) $('recv-msg').textContent = t; };
-  const stop = recvStop = secretReceive({
-    app: 'ohire',
-    fields: SECRET_APP.fields,
-    onLink: url => { if (!$('recv-link')) return; $('recv-link').href = $('recv-link').textContent = url; $('recv-box').hidden = false; },
-    onState: (t, c) => { if (c) { if ($('recv-box')) $('recv-box').hidden = true; if (recvStop === stop) recvStop = null; } say(t); },
-    onGot: v => {
-      const got = [];
-      if (v['data-repo']) { dataRepo = v['data-repo']; localStorage.setItem('ohire-data_repo', dataRepo); if ($('modal-repo')) $('modal-repo').value = dataRepo; got.push('リポジトリ（' + dataRepo + '）'); }
-      // 欄にも入れておく（この画面の［保存］は欄の値をそのまま保存するので、空にすると、押したときにトークンが消える）
-      if (v['github-pat']) { githubPAT = v['github-pat']; localStorage.setItem('ohire-github_pat', githubPAT); if ($('modal-pat')) $('modal-pat').value = githubPAT; got.push('トークン'); }
-      for (const p of ['anthropic', 'openai', 'gemini', 'groq']) {
-        const val = v['apikey-' + p];
-        if (val) { apiKeys[p] = val; localStorage.setItem('ohire-apikey_' + p, val); got.push(PROVIDERS[p] ? PROVIDERS[p].name + ' のキー' : p + ' のキー'); }
-      }
-      updateRepoBtn(); updateApiKeyBtn();
-      showToast('ほかの端末から受け取りました');
-      return '受け取りました：' + got.join('・');
-    },
-  });
-}
-
-function copyModalField(id, label) {
-  const v = document.getElementById(id)?.value.trim();
-  if (!v) { showToast(label + 'はまだ設定されていません'); return; }
-  copyText(v, '📋 ' + label + 'をコピーしました');
-}
-
-function saveRepoSettings() {
-  githubPAT = document.getElementById('modal-pat')?.value.trim() ?? '';
-  dataRepo  = (document.getElementById('modal-repo')?.value.trim() ?? '')
-    .replace(/^https?:\/\/(www\.)?github\.com\//, '').replace(/^github\.com\//, '')
-    .replace(/\.git$/, '').match(/^[\w.-]+\/[\w.-]+/)?.[0] ?? '';
-  localStorage.setItem('ohire-github_pat', githubPAT);
-  localStorage.setItem('ohire-data_repo', dataRepo);
-  updateRepoBtn();
-  document.querySelector('.modal-overlay')?.remove();
-  showToast('GitHub同期設定を保存しました');
+  const keySt = document.getElementById('key-kg-status');
+  if (keySt) {
+    const provider = getSelectedProvider(), open = document.getElementById('key-kg-open');
+    open.href = window.keygate ? keygate.setupUrl({ service: provider, back }) : 'https://kyunkyunpeachdisco-maker.github.io/key-terminal/';
+    const info = window.keygate && keygate.getKeyInfo(provider);
+    if (info) keySt.textContent = `キー・ターミナルで登録済み（${kgExpiresText(info.expires)}）`;
+    else keySt.textContent = (window.keygate ? '' : noKg) + (localStorage.getItem('ohire-apikey_' + provider) ? fallback : (window.keygate ? '未登録' : ''));
+  }
 }
 
 function updateRepoBtn() {
@@ -3278,43 +3232,16 @@ function showApiKeyModal() {
   overlay.className = 'modal-overlay';
   overlay.innerHTML = `
     <div class="modal">
-      <h2>${info.name} APIキーを設定</h2>
-      <p>APIキーはブラウザのlocalStorageにのみ保存されます。外部サーバーには送信されません。</p>
-      <p>取得先: <a href="${info.keyUrl}" target="_blank" rel="noopener">${info.keyUrl}</a><br>${info.keyNote}</p>
-      <input type="password" id="modal-key" placeholder="${info.placeholder}" autocomplete="off" />
-      <p class="tutorial-note" id="key-kg-note" hidden></p>
-      <p class="tutorial-note">キーを<a id="key-kg-link" target="_blank" rel="noopener">キー・ターミナル</a>に登録しておくと、ここに入った状態で開きます。</p>
-      <button class="modal-btn" id="modal-save">保存</button>
+      <h2>${info.name} APIキー</h2>
+      <p>${info.name} のAPIキーは、キー・ターミナルで設定します。キー・ターミナルは、トークンやAPIキーを1か所に登録しておくページで、キーの作り方を案内し、期限も見張ります。</p>
+      <p class="tutorial-note">${info.keyNote}</p>
+      <p class="tutorial-note" id="key-kg-status"></p>
+      <a class="modal-btn" id="key-kg-open" target="_blank" rel="noopener" style="display:block;text-align:center;text-decoration:none;box-sizing:border-box">キー・ターミナルで設定する</a>
     </div>
   `;
   overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
   document.body.appendChild(overlay);
-  const input = document.getElementById('modal-key');
-  input.value = apiKeys[provider]; input.focus();
-  // 欄が空なら、キー・ターミナルに登録してあるキーを入れておく（保存は［保存］で。黙って置き換えない）
-  if (window.keygate) {
-    document.getElementById('key-kg-link').href = keygate.setupUrl({ service: provider, back: location.origin + location.pathname });
-    const k = !apiKeys[provider] && keygate.getApiKey(provider);
-    if (k) {
-      input.value = k;
-      const note = document.getElementById('key-kg-note');
-      note.textContent = `キー・ターミナルに登録してある ${info.name} のキーを入れました。［保存］で使えるようになります。`;
-      note.hidden = false;
-    }
-  }
-  input.addEventListener('keydown', e => { if (e.key === 'Enter') saveApiKey(); });
-  document.getElementById('modal-save').addEventListener('click', saveApiKey);
-}
-
-function saveApiKey() {
-  const val = document.getElementById('modal-key')?.value.trim() ?? '';
-  if (!val) return;
-  const provider = getSelectedProvider();
-  apiKeys[provider] = val;
-  localStorage.setItem('ohire-apikey_' + provider, val);
-  updateApiKeyBtn();
-  document.querySelector('.modal-overlay')?.remove();
-  showToast('APIキーを保存しました');
+  refreshKgStatus();
 }
 
 function updateApiKeyBtn() {
@@ -3327,7 +3254,7 @@ function updateApiKeyBtn() {
   }
   const hasKey = !!apiKeys[provider];
   btn.style.borderColor = hasKey ? '#52c41a' : '#e0e0e0';
-  btn.title = hasKey ? 'APIキー設定済み（クリックで変更）' : 'APIキーを設定';
+  btn.title = hasKey ? 'APIキー設定済み（クリックで状況を見る）' : 'APIキーを設定';
 }
 
 // ==================== チュートリアル ====================
@@ -3342,8 +3269,8 @@ function showTutorial() {
       <div class="tutorial-step"><b>1. AIを用意する（どれか1つ）</b>
         <ul>
           <li>🆓 <b>PCのChromeの人</b>：☰メニュー → AIプロバイダーを「ブラウザ内蔵」にするだけ。キー不要・無料</li>
-          <li>🔑 <b>スマホの人（おすすめ）</b>：<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Googleで無料キーを作る</a>（1分・カード不要）→ ☰メニューでプロバイダーを「Gemini」にして 🔑APIキー設定 に貼る</li>
-          <li>Claude / GPT のキーを持っていればそれでもOK</li>
+          <li>🔑 <b>スマホの人（おすすめ）</b>：<a href="${window.keygate ? keygate.setupUrl({ service: 'gemini', back: location.origin + location.pathname }) : 'https://kyunkyunpeachdisco-maker.github.io/key-terminal/'}" target="_blank" rel="noopener">キー・ターミナル</a>で、案内どおりに Gemini の無料キーを作って登録する（1分・カード不要）→ ☰メニューでAIプロバイダーを「Gemini」にする。キー・ターミナルは、トークンやAPIキーを1か所に登録しておくページです</li>
+          <li>Claude か GPT のキーを持っていれば、キー・ターミナルに登録し、☰メニューでAIプロバイダーを選んで使えます</li>
         </ul>
       </div>
       <div class="tutorial-step"><b>2. 書き方</b>
@@ -3358,7 +3285,7 @@ function showTutorial() {
       </div>
       <div class="tutorial-step"><b>3. データを残す・持ち運ぶ（おすすめ）</b>
         <ul>
-          <li>☰メニュー →「☁️ 同期設定（リポジトリ）」で、自分のGitHubに下書きを保存できる（無料・非公開）。スマホとPCの同期・バックアップになり、Claude Codeにリライトを頼むこともできる。手順は設定画面に書いてあります</li>
+          <li>☰メニュー →「☁️ 同期設定（リポジトリ）」で、自分のGitHubに下書きを保存できる（無料・非公開）。スマホとPCの同期・バックアップになり、Claude Codeにリライトを頼むこともできる。保存先のリポジトリと、書き込むためのトークンは、キー・ターミナルで設定します</li>
         </ul>
       </div>
       <p class="tutorial-note">データはこの端末のブラウザ内に保存されます。iPhoneの人は共有メニューから「ホーム画面に追加」して使うと消えにくくおすすめです。使い方は ☰メニュー →「❓ 使い方」でいつでも見られます。</p>
